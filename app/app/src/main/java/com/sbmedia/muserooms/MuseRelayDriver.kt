@@ -1,7 +1,6 @@
 package com.sbmedia.muserooms
 
 import android.os.Handler
-import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebView
 import org.json.JSONObject
@@ -10,8 +9,11 @@ import org.json.JSONObject
  * Drives one relay job inside a background WebView that is already
  * logged into muse.ai, exactly like Muse Holder 1.1.18's RelayDriver:
  *
- *  1. Cookie presence check (NOT_LOGGED_IN when the account has no
- *     session — the value is never read out, logged or sent anywhere).
+ *  1. Real login check (NOT_LOGGED_IN when the account is not really
+ *     signed in — the signed-in chat UI must be showing and no login
+ *     UI may be visible. Cookie presence is NOT used: muse.ai also
+ *     sets cookies on its login page. No cookie value is ever read
+ *     out, logged or sent anywhere).
  *  2. Named-chat phase: open the recorded room thread URL when known,
  *     otherwise find the chat named after the room in the chat list
  *     (MuseJs.findNamedChatJs) and verify its title.
@@ -72,17 +74,18 @@ class MuseRelayDriver(
     fun start() {
         if (started || cancelled) return
         started = true
-        // Presence check only — the cookie VALUE is never read out, logged
-        // or sent anywhere. Same check as Muse Holder's RelayDriver.start().
-        val cookies = try {
-            CookieManager.getInstance().getCookie(MUSE_URL)
-        } catch (_: Exception) {
-            null
-        }
-        if (cookies.isNullOrBlank()) {
-            fail(RelayFailure.NOT_LOGGED_IN)
-        } else {
-            startNamedChatPhase()
+        // Real login detection, not a cookie check: muse.ai sets cookies
+        // on its login page too, so "any cookie" is not proof of a
+        // session. The signed-in chat UI must be present and no login
+        // UI may be showing (MuseLoginCheck). Retried a few times
+        // because the single-page app may still be rendering.
+        MuseLoginCheck.checkWithRetries(webView, handler, attempts = 3, delayMs = 2000L) { loggedIn ->
+            if (cancelled) return@checkWithRetries
+            if (loggedIn) {
+                startNamedChatPhase()
+            } else {
+                fail(RelayFailure.NOT_LOGGED_IN)
+            }
         }
     }
 

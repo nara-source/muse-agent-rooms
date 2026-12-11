@@ -142,8 +142,8 @@ fun AccountsScreen(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
         ) {
             Text(
-                "Tiap akun login ke akun Muse asli di WebView-nya sendiri. " +
-                    "Ketuk Buka untuk login atau membuka akun itu di muse.ai.",
+                "Tiap akun login ke akun Muse asli di WebView-nya sendiri " +
+                    "(login muse.ai memakai akun Google). Ketuk Buka untuk login atau membuka akun itu di muse.ai.",
                 fontSize = 13.sp,
                 color = Color.Gray,
             )

@@ -3,7 +3,10 @@ package com.sbmedia.muserooms
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -32,9 +35,18 @@ import androidx.compose.ui.viewinterop.AndroidView
  * accounts (see MuseApp). The user logs in here manually, exactly
  * like logging in at muse.ai in a browser.
  *
- * `hasSession` is set from cookie presence only, checked in
- * onPageFinished: the cookie VALUE is never read out, logged or sent
- * anywhere.
+ * The WebView uses a full Chrome user-agent (no "wv" marker) so
+ * Google sign-in — the way muse.ai login works — is not rejected with
+ * "disallowed_useragent". Navigation for muse.ai and the Google hosts
+ * the OAuth flow redirects through stays inside this WebView, so the
+ * login finishes here and the session lands in this account's
+ * WebView cookie jar.
+ *
+ * `hasSession` is set from REAL login detection only
+ * (MuseLoginCheck, via JavaScript in the page): the signed-in chat UI
+ * must be showing and no login UI may be visible. Cookie presence
+ * alone is not proof — muse.ai sets cookies on its login page too —
+ * and no cookie value is ever read out, logged or sent anywhere.
  */
 open class AccountActivity : ComponentActivity() {
 
@@ -77,6 +89,11 @@ open class AccountActivity : ComponentActivity() {
             var status by remember {
                 mutableStateOf(if (account.hasSession) "Sudah login" else "Belum login")
             }
+            // Set in onRelease when this screen goes away; pending
+            // delayed login checks must not touch state or the store
+            // after that (e.g. flipping a valid session to "Belum login"
+            // just because the WebView was destroyed).
+            var destroyed = false
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
                     TextButton(onClick = { finish() }) { Text("Kembali") }
@@ -101,32 +118,71 @@ open class AccountActivity : ComponentActivity() {
                             settings.databaseEnabled = true
                             settings.allowContentAccess = true
                             settings.mediaPlaybackRequiresUserGesture = false
+                            // Full Chrome UA (no "wv"): Google rejects
+                            // OAuth inside a stock Android WebView.
+                            MuseJs.applyChromeUserAgent(settings)
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest,
+                                ): Boolean {
+                                    // muse.ai + the Google hosts the login
+                                    // flow uses must stay inside this
+                                    // WebView, or the Google sign-in can
+                                    // never finish here.
+                                    if (MuseJs.shouldStayInWebView(request.url?.host)) {
+                                        return false
+                                    }
+                                    // Anything else opens in the browser.
+                                    return try {
+                                        view?.context?.startActivity(
+                                            Intent(Intent.ACTION_VIEW, request.url),
+                                        )
+                                        true
+                                    } catch (_: Exception) {
+                                        false
+                                    }
+                                }
+
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
-                                    // Cookie presence check only — the value
-                                    // is never read out, logged or sent.
-                                    val cookies = try {
-                                        CookieManager.getInstance().getCookie(MUSE_URL)
+                                    // Only a muse.ai page can prove a
+                                    // login. The Google sign-in pages are
+                                    // part of the flow, but the session
+                                    // only counts once the signed-in
+                                    // muse.ai chat UI is showing.
+                                    val host = try {
+                                        java.net.URI(url ?: "").host?.lowercase()
                                     } catch (_: Exception) {
                                         null
                                     }
-                                    val has = !cookies.isNullOrBlank()
-                                    status = if (has) "Sudah login" else "Belum login"
-                                    val fresh = AccountStore.find(ctx, accountId)
-                                    if (fresh != null) {
-                                        val now = System.currentTimeMillis()
-                                        if (fresh.hasSession != has || fresh.lastActive == 0L) {
-                                            AccountStore.update(
-                                                ctx,
-                                                fresh.copy(
-                                                    hasSession = has,
-                                                    lastActive = now,
-                                                    firstOpenDone = true,
-                                                ),
-                                            )
+                                    if (host != "muse.ai" && host?.endsWith(".muse.ai") != true) {
+                                        return
+                                    }
+                                    val wv = view ?: return
+                                    MuseLoginCheck.checkWithRetries(
+                                        wv,
+                                        Handler(Looper.getMainLooper()),
+                                        attempts = 3,
+                                        delayMs = 2000L,
+                                    ) { loggedIn ->
+                                        if (destroyed) return@checkWithRetries
+                                        status = if (loggedIn) "Sudah login" else "Belum login"
+                                        val fresh = AccountStore.find(ctx, accountId)
+                                        if (fresh != null) {
+                                            val now = System.currentTimeMillis()
+                                            if (fresh.hasSession != loggedIn || fresh.lastActive == 0L) {
+                                                AccountStore.update(
+                                                    ctx,
+                                                    fresh.copy(
+                                                        hasSession = loggedIn,
+                                                        lastActive = now,
+                                                        firstOpenDone = true,
+                                                    ),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -135,7 +191,10 @@ open class AccountActivity : ComponentActivity() {
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
-                    onRelease = { it.destroy() },
+                    onRelease = {
+                        destroyed = true
+                        it.destroy()
+                    },
                 )
             }
         }

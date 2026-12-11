@@ -1,5 +1,6 @@
 package com.sbmedia.muserooms
 
+import android.webkit.WebSettings
 import java.net.URI
 
 /**
@@ -229,5 +230,93 @@ object MuseJs {
 
     fun readChatTitleJs(): String {
         return "(function(){\n  try {\n    var h = document.querySelector('h1');\n    var ht = h ? (h.innerText || '').trim() : '';\n    var t = (document.title || '').trim();\n    return JSON.stringify({ok:true, title: ht || t, docTitle: t});\n  } catch(e) { return JSON.stringify({ok:false}); }\n})()"
+    }
+
+    /**
+     * Full Chrome user-agent WITHOUT the WebView "wv" marker, so Google
+     * OAuth does not reject the WebView with "disallowed_useragent".
+     * Derived from the WebView's own default UA: strip "; wv" and the
+     * "Version/4.0 " WebView marker, leaving a UA identical to Chrome
+     * Mobile on the same device. Falls back to a known-good Chrome
+     * mobile UA when the default is empty.
+     */
+    fun chromeUserAgentString(defaultUa: String): String {
+        val ua = defaultUa.trim()
+        if (ua.isEmpty()) {
+            return "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        }
+        return ua.replace("; wv", "").replace("Version/4.0 ", "")
+    }
+
+    /** Apply the Chrome UA (no "wv") to a WebView's settings. */
+    fun applyChromeUserAgent(settings: WebSettings) {
+        val def = try {
+            settings.userAgentString
+        } catch (_: Exception) {
+            ""
+        } ?: ""
+        settings.userAgentString = chromeUserAgentString(def)
+    }
+
+    /**
+     * Hosts whose navigation must stay inside the app's WebView so the
+     * Google sign-in flow for muse.ai can finish there: muse.ai itself
+     * plus the Google hosts the OAuth flow redirects through.
+     */
+    fun shouldStayInWebView(host: String?): Boolean {
+        val h = host?.lowercase() ?: return false
+        return h == "muse.ai" || h.endsWith(".muse.ai") ||
+            h == "google.com" || h.endsWith(".google.com") ||
+            h == "googleusercontent.com" || h.endsWith(".googleusercontent.com") ||
+            h == "gstatic.com" || h.endsWith(".gstatic.com")
+    }
+
+    /**
+     * Real-login detection for a muse.ai page: logged in ONLY when the
+     * signed-in chat UI is showing (composer and/or chat list) AND no
+     * login UI ("Sign in" / "Masuk" / "Continue with Google") is
+     * visible. Cookie presence alone is NOT proof — muse.ai also sets
+     * cookies on its login page. Returns JSON:
+     * {loggedIn, hasComposer, hasChatList, hasLoginUi}.
+     */
+    fun isLoggedInJs(): String {
+        return """
+            (function(){
+              try {
+                function visible(el){
+                  if (!el) return false;
+                  var r = el.getClientRects();
+                  if (!r || r.length === 0) return false;
+                  try {
+                    var cs = window.getComputedStyle(el);
+                    if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+                  } catch(e) {}
+                  return true;
+                }
+                function textOf(el){
+                  return ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '')).trim();
+                }
+                var loginRe = /sign\s*in|log\s*in|masuk|continue with google|sign in with google|lanjutkan dengan google/i;
+                var hasLoginUi = false;
+                var els = document.querySelectorAll('button, a, [role="button"]');
+                for (var i = 0; i < els.length; i++) {
+                  var el = els[i];
+                  if (!visible(el)) continue;
+                  if (loginRe.test(textOf(el))) { hasLoginUi = true; break; }
+                }
+                if (!hasLoginUi) {
+                  var forms = document.querySelectorAll('form');
+                  for (var j = 0; j < forms.length; j++) {
+                    if (visible(forms[j]) && loginRe.test(forms[j].textContent || '')) { hasLoginUi = true; break; }
+                  }
+                }
+                var composer = document.querySelector('main textarea, main [contenteditable="true"], textarea, [contenteditable="true"]');
+                var hasComposer = !!composer && visible(composer);
+                var hasChatList = !!document.querySelector('a[href*="/thread/"]');
+                var loggedIn = (hasComposer || hasChatList) && !hasLoginUi;
+                return JSON.stringify({loggedIn: loggedIn, hasComposer: hasComposer, hasChatList: hasChatList, hasLoginUi: hasLoginUi});
+              } catch(e) { return JSON.stringify({loggedIn:false, error: String((e && e.message) || e)}); }
+            })()
+        """.trimIndent()
     }
 }

@@ -40,8 +40,8 @@ sama persis seperti Muse Holder 1.1.18:
   Muse tidak tercampur.
 - **Tambah akun = form nama + email + warna → langsung buka WebView
   https://muse.ai untuk login manual.** Tidak ada password/token/API key
-  yang disimpan. `hasSession` = true bila cookie muse.ai ada (dicek di
-  `onPageFinished`).
+  yang disimpan. `hasSession` = true bila UI chat muse.ai yang sudah
+  login terdeteksi lewat JavaScript (v3.1 — bukan dari cookie).
 - **"Buka" = WebView penuh akun itu** (mode login bila belum ada sesi, mode
   akun bila sudah login).
 - **Relay = foreground service per pekerjaan + WebView latar** di proses
@@ -64,6 +64,38 @@ Dengan v3, **instruksi tempel untuk agent di bawah ini tidak lagi
 dibutuhkan**: agent tidak perlu lagi mengecek room dan POST manual — aplikasi
 yang menggerakkan chat muse.ai mereka. Instruksi itu dipertahankan di bawah
 sebagai jalur cadangan (mis. agent yang tidak punya akun di aplikasi ini).
+
+## v3.1 — login Google di WebView + deteksi login sungguhan
+
+v3 masih menampilkan "Sudah login" palsu: `hasSession` ditentukan dari
+"ada cookie apa pun untuk muse.ai", padahal muse.ai memasang cookie di
+halaman login juga — dan login lewat Google tidak mungkin selesai karena
+WebView memakai UA bawaan Android (penanda `wv`), yang diblokir Google
+(`disallowed_useragent`). Dua perbaikan di v3.1:
+
+- **UA Chrome penuh tanpa penanda `wv`** (`MuseJs.chromeUserAgentString`:
+  ambil UA default WebView, buang `; wv` dan `Version/4.0 `) diterapkan ke
+  SEMUA WebView aplikasi (WebView akun di `AccountActivity` + WebView latar
+  relay di `RelayService`). Navigasi untuk host `muse.ai` dan host Google
+  (`accounts.google.com`, `*.google.com`, `*.googleusercontent.com`,
+  `*.gstatic.com`) tetap di dalam WebView
+  (`shouldOverrideUrlLoading` → false), jadi alur login Google selesai
+  di dalam WebView dan cookie sesi mendarat di cookie jar WebView akun itu.
+- **Deteksi login sungguhan** (`MuseLoginCheck`, `MuseJs.isLoggedInJs`):
+  login dianggap benar HANYA bila UI chat muse.ai yang sudah login tampil
+  (composer dan/atau daftar chat `/thread/`) DAN tombol/form login
+  ("Sign in" / "Masuk" / "Continue with Google") TIDAK ada. Deteksi ini
+  menggantikan cek "cookie apa pun" di `AccountActivity.onPageFinished`,
+  `MuseRelayDriver.start()`, dan gate pra-load di `RelayService`
+  (gate itu dihapus — cek sungguhan baru bisa jalan setelah halaman
+  dimuat, dan dilakukan driver saat start). Pemeriksaan diulang sampai 3x
+  (jeda 2 detik) karena muse.ai adalah single-page app yang mungkin belum
+  selesai render. Nilai cookie tidak pernah dibaca, di-log, atau dikirim
+  ke mana pun — hanya boolean hasil deteksi halaman yang dipakai.
+
+Batas uji: login Google sungguhan hanya bisa diuji di HP user (tidak ada
+sesi Muse asli di VM ini). Yang diverifikasi di VM: transformasi UA,
+logika JS deteksi login pada tiruan DOM (3 skenario), dan CI hijau.
 
 ## Struktur repo
 

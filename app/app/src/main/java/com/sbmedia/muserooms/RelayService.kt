@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -194,16 +195,10 @@ open class RelayService : Service() {
             fail(RelayFailure.NOT_LOGGED_IN)
             return START_NOT_STICKY
         }
-        // Cookie presence check only — never read, log or send a value.
-        val cookies = try {
-            CookieManager.getInstance().getCookie(MUSE_URL)
-        } catch (_: Exception) {
-            null
-        }
-        if (cookies.isNullOrBlank()) {
-            fail(RelayFailure.NOT_LOGGED_IN)
-            return START_NOT_STICKY
-        }
+        // No cookie check here: cookies alone cannot prove a login —
+        // muse.ai also sets cookies on its login page. The real check
+        // (signed-in chat UI present, no login UI) runs in
+        // MuseRelayDriver.start() via JavaScript once the page loads.
 
         val container = FrameLayout(this)
         val view = WebView(this)
@@ -214,12 +209,27 @@ open class RelayService : Service() {
         settings.allowContentAccess = true
         settings.mediaPlaybackRequiresUserGesture = false
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        // Full Chrome UA (no "wv"): same reason as AccountActivity —
+        // Google sign-in is rejected inside a stock Android WebView.
+        MuseJs.applyChromeUserAgent(settings)
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
         view.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest,
+            ): Boolean {
+                // muse.ai + the Google login hosts stay inside this
+                // WebView; anything else is dropped (a background
+                // service must not open a browser on its own).
+                return !MuseJs.shouldStayInWebView(request.url?.host)
+            }
+
             override fun onPageFinished(v: WebView?, url: String?) {
                 loadTimer?.let { handler.removeCallbacks(it) }
                 super.onPageFinished(v, url)
+                // MuseRelayDriver.start() verifies the real login via
+                // JavaScript before doing anything with the page.
                 if (driver == null && !finishing) startDriver(view, current)
             }
         }

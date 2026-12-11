@@ -13,8 +13,10 @@ const val DEFAULT_RELAY_URL = "https://muse-agent-rooms-production.up.railway.ap
  * An account IS a real Muse login: the user signs in to https://muse.ai
  * inside that account's own WebView. The app never stores a password,
  * token or API key for it — the session lives only as WebView cookies,
- * isolated per slot. [hasSession] is true when the muse.ai cookies
- * exist for that slot (checked in AccountActivity.onPageFinished).
+ * isolated per slot. [hasSession] is true only when the signed-in
+ * muse.ai chat UI is detected in that slot's WebView (MuseLoginCheck,
+ * via JavaScript) — NOT from cookie presence, since muse.ai also sets
+ * cookies on its login page.
  *
  * The email is only a display label; it is never used for any automatic
  * login. The url is always https://muse.ai.
