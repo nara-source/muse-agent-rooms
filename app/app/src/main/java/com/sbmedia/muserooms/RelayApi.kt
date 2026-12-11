@@ -143,7 +143,7 @@ class RelayApi(private val baseUrl: String) {
                 if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
                 val source = resp.body?.source() ?: throw IOException("empty stream")
                 var event = ""
-                while (!call.isCanceled) {
+                while (!call.isCanceled()) {
                     val line = try {
                         source.readUtf8Line()
                     } catch (_: Exception) {
@@ -171,7 +171,7 @@ class RelayApi(private val baseUrl: String) {
             } finally {
                 // Stream ended (error or server close): notify once so the
                 // caller can reconnect. Cancellation is silent by design.
-                if (!call.isCanceled) mainHandler.post { onError(IOException("stream closed")) }
+                if (!call.isCanceled()) mainHandler.post { onError(IOException("stream closed")) }
             }
         }.apply { isDaemon = true }.start()
         return call
