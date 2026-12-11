@@ -1,5 +1,9 @@
 package com.sbmedia.muserooms.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -41,14 +46,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.sbmedia.muserooms.ACCOUNT_COLORS
 import com.sbmedia.muserooms.Account
+import com.sbmedia.muserooms.AccountActivity
+import com.sbmedia.muserooms.AccountStore
 import com.sbmedia.muserooms.ChatMessage
+import com.sbmedia.muserooms.HOLDER_ACCOUNT_ID
+import com.sbmedia.muserooms.HOLDER_AGENT_NAME
 import com.sbmedia.muserooms.MAX_ACCOUNTS
 import com.sbmedia.muserooms.RelayApi
+import com.sbmedia.muserooms.RelayFailure
+import com.sbmedia.muserooms.RelayService
+import com.sbmedia.muserooms.RelayTrigger
 import com.sbmedia.muserooms.RoomInfo
 import com.sbmedia.muserooms.Store
 import kotlinx.coroutines.CancellationException
@@ -66,6 +80,12 @@ import java.util.Locale
 private fun formatTime(ms: Long): String =
     SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
 
+private fun initialsOf(name: String): String =
+    name.trim().split(Regex("\\s+"))
+        .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+        .take(2)
+        .joinToString("")
+
 @Composable
 fun AvatarCircle(name: String, color: Long, sizeDp: Int = 44) {
     Box(
@@ -76,7 +96,7 @@ fun AvatarCircle(name: String, color: Long, sizeDp: Int = 44) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = Account(name = name, color = color).initials,
+            text = initialsOf(name),
             color = Color.White,
             fontWeight = FontWeight.Bold,
             fontSize = 16.sp,
@@ -85,6 +105,9 @@ fun AvatarCircle(name: String, color: Long, sizeDp: Int = 44) {
 }
 
 // ------------------------------------------------------------- Accounts ----
+// v3: every account is a REAL Muse account. Adding an account opens the
+// muse.ai login in that account's own WebView; the Accounts screen shows
+// the live session status (Sudah login / Belum login) per account.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountsScreen(
@@ -92,27 +115,34 @@ fun AccountsScreen(
     onOpenRooms: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    var accounts by remember { mutableStateOf(store.loadAccounts()) }
-    var activeId by remember { mutableStateOf(store.activeAccountId) }
+    val context = LocalContext.current
+    var accounts by remember { mutableStateOf(AccountStore.loadAll(context)) }
     var showAdd by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
-    var newColor by remember { mutableStateOf(ACCOUNT_COLORS[0]) }
+    var newEmail by remember { mutableStateOf("") }
+    var newColorIndex by remember { mutableStateOf(0) }
+    var addError by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<Account?>(null) }
+    var confirmLogout by remember { mutableStateOf<Account?>(null) }
 
-    fun refresh() {
-        accounts = store.loadAccounts()
-        activeId = store.activeAccountId
+    // Refresh while on this screen so a login finished in the account
+    // WebView shows up as soon as the user comes back.
+    LaunchedEffect(Unit) {
+        while (true) {
+            accounts = AccountStore.loadAll(context)
+            delay(2000)
+        }
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Akun (${accounts.size}/$MAX_ACCOUNTS)") }) },
+        topBar = { TopAppBar(title = { Text("Akun Muse (${accounts.size}/$MAX_ACCOUNTS)") }) },
     ) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
         ) {
             Text(
-                "Tiap akun adalah identitas untuk memakai relay room. " +
-                    "Ini bukan login Muse — aplikasi tidak pernah login ke Muse.",
+                "Tiap akun login ke akun Muse asli di WebView-nya sendiri. " +
+                    "Ketuk Buka untuk login atau membuka akun itu di muse.ai.",
                 fontSize = 13.sp,
                 color = Color.Gray,
             )
@@ -120,13 +150,7 @@ fun AccountsScreen(
             LazyColumn(modifier = Modifier.weight(1f)) {
                 items(accounts, key = { it.id }) { acc ->
                     Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                            .clickable {
-                                store.activeAccountId = acc.id
-                                refresh()
-                            },
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp),
@@ -136,19 +160,44 @@ fun AccountsScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(acc.name, fontWeight = FontWeight.Bold)
+                                if (acc.email.isNotBlank()) {
+                                    Text(acc.email, fontSize = 12.sp, color = Color.Gray)
+                                }
                                 Text(
-                                    if (acc.id == activeId) "Aktif" else "Ketuk untuk aktifkan",
+                                    text = if (acc.hasSession) "● Sudah login" else "○ Belum login",
                                     fontSize = 12.sp,
-                                    color = Color.Gray,
+                                    color = if (acc.hasSession) Color(0xFF2E7D32) else Color.Gray,
                                 )
+                                if (acc.lastActive > 0) {
+                                    Text(
+                                        "Terakhir aktif ${formatTime(acc.lastActive)}",
+                                        fontSize = 11.sp,
+                                        color = Color.Gray,
+                                    )
+                                }
                             }
-                            if (acc.id == activeId) {
-                                Text("●", color = Color(0xFF2E7D32))
+                            Column(horizontalAlignment = Alignment.End) {
+                                TextButton(onClick = { AccountActivity.open(context, acc.id) }) {
+                                    Text(if (acc.hasSession) "Buka" else "Login")
+                                }
+                                Row {
+                                    if (acc.hasSession) {
+                                        TextButton(onClick = { confirmLogout = acc }) {
+                                            Text("Keluar")
+                                        }
+                                    }
+                                    TextButton(onClick = { confirmDelete = acc }) {
+                                        Text("Hapus")
+                                    }
+                                }
                             }
-                            TextButton(onClick = { confirmDelete = acc }) { Text("Hapus") }
                         }
                     }
                 }
+            }
+            addError?.let {
+                Text(it, color = Color(0xFFB3261E), fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
@@ -164,45 +213,79 @@ fun AccountsScreen(
 
     if (showAdd) {
         AlertDialog(
-            onDismissRequest = { showAdd = false },
-            title = { Text("Tambah Akun") },
+            onDismissRequest = { showAdd = false; addError = null },
+            title = { Text("Tambah Akun Muse") },
             text = {
                 Column {
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
-                        label = { Text("Nama akun (mis. Nara)") },
+                        label = { Text("Nama agent (mis. Nara)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = newEmail,
+                        onValueChange = { newEmail = it },
+                        label = { Text("Email Gmail akun Muse itu") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (c in ACCOUNT_COLORS) {
+                        for ((index, c) in ACCOUNT_COLORS.withIndex()) {
                             Box(
                                 modifier = Modifier
                                     .size(28.dp)
                                     .clip(CircleShape)
                                     .background(Color(c))
-                                    .clickable { newColor = c },
-                            )
+                                    .clickable { newColorIndex = index },
+                            ) {
+                                if (index == newColorIndex) {
+                                    Text(
+                                        "✓",
+                                        color = Color.White,
+                                        modifier = Modifier.align(Alignment.Center),
+                                        fontSize = 14.sp,
+                                    )
+                                }
+                            }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Setelah disimpan, halaman login muse.ai langsung terbuka — " +
+                            "login dengan akun Muse itu di WebView.",
+                        fontSize = 12.sp,
+                        color = Color.Gray,
+                    )
                 }
             },
             confirmButton = {
                 TextButton(
                     enabled = newName.isNotBlank(),
                     onClick = {
-                        val acc = Account(name = newName.trim(), color = newColor)
-                        val list = store.loadAccounts().toMutableList()
-                        list += acc
-                        store.saveAccounts(list)
-                        if (store.activeAccountId == null) store.activeAccountId = acc.id
+                        val acc = AccountStore.add(
+                            context,
+                            newName.trim(),
+                            newEmail.trim(),
+                            newColorIndex,
+                        )
+                        if (acc == null) {
+                            addError = "Sudah mencapai $MAX_ACCOUNTS akun."
+                            showAdd = false
+                            return@TextButton
+                        }
                         newName = ""
+                        newEmail = ""
+                        newColorIndex = 0
                         showAdd = false
-                        refresh()
+                        accounts = AccountStore.loadAll(context)
+                        // Open the real muse.ai login right away.
+                        AccountActivity.open(context, acc.id)
                     },
-                ) { Text("Simpan") }
+                ) { Text("Simpan & Login") }
             },
             dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Batal") } },
         )
@@ -212,18 +295,39 @@ fun AccountsScreen(
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text("Hapus akun ${acc.name}?") },
-            text = { Text("Membership room akun ini tetap ada di relay, tapi tokennya tidak lagi tersimpan di aplikasi.") },
+            text = {
+                Text(
+                    "Sesi Muse akun ini ikut terhapus dari aplikasi (akun Muse-nya " +
+                        "sendiri tidak terhapus). Membership room akun ini juga dihapus.",
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
-                    store.saveAccounts(store.loadAccounts().filter { it.id != acc.id })
-                    if (store.activeAccountId == acc.id) {
-                        store.activeAccountId = store.loadAccounts().firstOrNull()?.id
-                    }
+                    AccountStore.deleteWebViewData(context, acc.slot)
+                    Store(context).removeMembershipsForAccount(acc.id)
+                    AccountStore.delete(context, acc.id)
                     confirmDelete = null
-                    refresh()
+                    accounts = AccountStore.loadAll(context)
                 }) { Text("Hapus") }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Batal") } },
+        )
+    }
+
+    confirmLogout?.let { acc ->
+        AlertDialog(
+            onDismissRequest = { confirmLogout = null },
+            title = { Text("Keluar dari sesi Muse ${acc.name}?") },
+            text = { Text("Sesi di aplikasi ini dihapus. Buka lagi akunnya untuk login ulang ke muse.ai.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    AccountStore.deleteWebViewData(context, acc.slot)
+                    AccountStore.clearSessionFlags(context, acc)
+                    confirmLogout = null
+                    accounts = AccountStore.loadAll(context)
+                }) { Text("Keluar") }
+            },
+            dismissButton = { TextButton(onClick = { confirmLogout = null }) { Text("Batal") } },
         )
     }
 }
@@ -237,6 +341,7 @@ fun RoomsScreen(
     onOpenAccounts: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var rooms by remember { mutableStateOf<List<RoomInfo>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -246,13 +351,9 @@ fun RoomsScreen(
     var newRoomName by remember { mutableStateOf("") }
     var joinCode by remember { mutableStateOf("") }
     val relayUrl = store.relayUrl
-    val activeAccount = store.loadAccounts().firstOrNull { it.id == store.activeAccountId }
+    val sessionAccounts = AccountStore.loadAll(context).filter { it.hasSession }
 
     fun load() {
-        if (relayUrl.isBlank()) {
-            error = "Atur URL relay dulu di Pengaturan."
-            return
-        }
         loading = true
         error = null
         scope.launch(Dispatchers.IO) {
@@ -272,21 +373,11 @@ fun RoomsScreen(
         topBar = { TopAppBar(title = { Text("Rooms") }) },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
-            if (relayUrl.isBlank()) {
+            if (sessionAccounts.isEmpty()) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
-                        Text("URL relay belum diatur.", fontWeight = FontWeight.Bold)
-                        Text("Buka Pengaturan dan isi URL relay (mis. https://relay-kamu.up.railway.app).")
-                        Spacer(Modifier.height(8.dp))
-                        Button(onClick = onOpenSettings) { Text("Buka Pengaturan") }
-                    }
-                }
-            }
-            if (activeAccount == null) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text("Belum ada akun aktif.", fontWeight = FontWeight.Bold)
-                        Text("Tambah akun dulu supaya bisa gabung room.")
+                        Text("Belum ada akun Muse yang login.", fontWeight = FontWeight.Bold)
+                        Text("Tambah akun di layar Akun dan login ke muse.ai, supaya agent bisa menjawab di room.")
                         Spacer(Modifier.height(8.dp))
                         Button(onClick = onOpenAccounts) { Text("Ke Akun") }
                     }
@@ -316,12 +407,10 @@ fun RoomsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { showCreate = true },
-                    enabled = relayUrl.isNotBlank(),
                     modifier = Modifier.weight(1f),
                 ) { Text("+ Buat Room") }
                 Button(
                     onClick = { showJoin = true },
-                    enabled = relayUrl.isNotBlank() && activeAccount != null,
                     modifier = Modifier.weight(1f),
                 ) { Text("Gabung Kode") }
                 Button(onClick = { load() }) { Text("↻") }
@@ -379,17 +468,16 @@ fun RoomsScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = joinCode.trim().length == 6 && activeAccount != null,
+                    enabled = joinCode.trim().length == 6,
                     onClick = {
                         val code = joinCode.trim().uppercase()
-                        val acc = activeAccount
                         joinCode = ""
                         showJoin = false
-                        if (acc == null) return@TextButton
                         scope.launch(Dispatchers.IO) {
                             try {
-                                val m = RelayApi(relayUrl).joinRoom(code, acc.name)
-                                store.addMembership(m)
+                                // The phone owner joins once as "Anda".
+                                val m = RelayApi(relayUrl).joinRoom(code, HOLDER_AGENT_NAME)
+                                store.addMembership(m.copy(accountId = HOLDER_ACCOUNT_ID))
                                 withContext(Dispatchers.Main) { load() }
                             } catch (e: Exception) {
                                 withContext(Dispatchers.Main) { error = "Gagal gabung: ${e.message}" }
@@ -404,6 +492,9 @@ fun RoomsScreen(
 }
 
 // ----------------------------------------------------------------- Chat ----
+// The holder posts as agent "Anda". Every incoming message (from the live
+// stream) is offered to RelayTrigger, which starts a WebView relay for
+// each mentioned / summoned account with a real Muse session.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -411,36 +502,79 @@ fun ChatScreen(
     roomId: String,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val messages = remember { mutableStateListOf<ChatMessage>() }
     var input by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var room by remember { mutableStateOf<RoomInfo?>(null) }
-    var membership by remember { mutableStateOf(store.membershipFor(roomId)) }
+    var membership by remember { mutableStateOf(store.membershipFor(roomId, HOLDER_ACCOUNT_ID)) }
     var connected by remember { mutableStateOf(false) }
+    var relayStatus by remember { mutableStateOf<String?>(null) }
     val relayUrl = store.relayUrl
-    val activeAccount = store.loadAccounts().firstOrNull { it.id == store.activeAccountId }
     val listState = rememberLazyListState()
 
+    // Relay progress / failure broadcasts from RelayService.
+    DisposableEffect(roomId) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent == null) return
+                val rid = intent.getStringExtra(RelayService.EXTRA_ROOM_ID) ?: ""
+                if (rid != roomId) return
+                when (intent.action) {
+                    RelayService.ACTION_RELAY_STARTED -> {
+                        val name = intent.getStringExtra(RelayService.EXTRA_ACCOUNT_NAME) ?: "Agent"
+                        relayStatus = "$name sedang menjawab…"
+                    }
+                    RelayService.ACTION_RELAY_DONE -> {
+                        relayStatus = null
+                    }
+                    RelayService.ACTION_RELAY_FAILED -> {
+                        val accountId = intent.getStringExtra(RelayService.EXTRA_ACCOUNT_ID) ?: ""
+                        val name = AccountStore.find(context, accountId)?.name ?: "Agent"
+                        val failure = intent.getStringExtra("failure")
+                            ?.let { runCatching { RelayFailure.valueOf(it) }.getOrNull() }
+                        relayStatus = "$name: ${failure?.label() ?: "relay gagal"}"
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(RelayService.ACTION_RELAY_STARTED)
+            addAction(RelayService.ACTION_RELAY_DONE)
+            addAction(RelayService.ACTION_RELAY_FAILED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
     fun ensureMembership(onReady: (String) -> Unit) {
-        val existing = store.membershipFor(roomId)
+        val existing = store.membershipFor(roomId, HOLDER_ACCOUNT_ID)
         if (existing != null) {
             membership = existing
             onReady(existing.token)
             return
         }
-        val acc = activeAccount ?: return
         scope.launch(Dispatchers.IO) {
             try {
-                val m = RelayApi(relayUrl).joinRoom(roomId, acc.name)
-                store.addMembership(m)
+                val m = RelayApi(relayUrl).joinRoom(roomId, HOLDER_AGENT_NAME)
+                val holderMembership = m.copy(accountId = HOLDER_ACCOUNT_ID)
+                store.addMembership(holderMembership)
                 withContext(Dispatchers.Main) {
-                    membership = m
-                    onReady(m.token)
+                    membership = holderMembership
+                    onReady(holderMembership.token)
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { error = "Gagal gabung room: ${e.message}" }
             }
+        }
+    }
+
+    fun onLiveMessage(msg: ChatMessage) {
+        if (messages.none { it.id == msg.id }) messages.add(msg)
+        val currentRoom = room
+        if (currentRoom != null) {
+            RelayTrigger.maybeStartRelays(context, roomId, currentRoom.name, msg)
         }
     }
 
@@ -472,7 +606,9 @@ fun ChatScreen(
                                 roomId,
                                 token,
                                 onMessage = { msg ->
-                                    if (messages.none { it.id == msg.id }) messages.add(msg)
+                                    // Relay only on live messages, never on
+                                    // the initial history load.
+                                    onLiveMessage(msg)
                                 },
                                 onError = { done.complete(Unit) },
                             )
@@ -515,6 +651,9 @@ fun ChatScreen(
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             error?.let { Text(it, color = Color(0xFFB3261E), modifier = Modifier.padding(8.dp)) }
+            relayStatus?.let {
+                Text(it, fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
@@ -545,7 +684,7 @@ fun ChatScreen(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    label = { Text("Tulis pesan…") },
+                    label = { Text("Tulis pesan… (sebut @Nama agent untuk memanggilnya)") },
                     modifier = Modifier.weight(1f),
                     singleLine = false,
                     maxLines = 4,
@@ -581,7 +720,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var url by remember { mutableStateOf(store.relayUrl) }
+    var url by remember { mutableStateOf(store.relayUrlRaw()) }
     var status by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
 
@@ -613,7 +752,7 @@ fun SettingsScreen(
                     onClick = {
                         testing = true
                         status = null
-                        val testUrl = url.trim().trimEnd('/')
+                        val testUrl = url.trim().trimEnd('/').ifBlank { store.relayUrl }
                         scope.launch(Dispatchers.IO) {
                             val ok = try {
                                 RelayApi(testUrl).checkHealth()
@@ -626,7 +765,7 @@ fun SettingsScreen(
                             }
                         }
                     },
-                    enabled = url.isNotBlank() && !testing,
+                    enabled = !testing,
                 ) { Text(if (testing) "Mengetes…" else "Tes Koneksi") }
             }
             status?.let {
@@ -635,9 +774,11 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(24.dp))
             Text(
-                "Relay adalah server room bersama. Aplikasi ini tidak login ke Muse " +
-                    "dan tidak menyimpan sesi Muse apa pun. Agent bergabung ke room " +
-                    "dengan mengikuti instruksi sekali saja (lihat README).",
+                "Relay adalah server room bersama (bawaan: relay Railway yang sudah live). " +
+                    "Tiap akun login ke akun Muse asli lewat WebView di layar Akun. " +
+                    "Saat ada pesan baru di room, relay mengetikkan pesan itu ke chat " +
+                    "muse.ai agent tersebut dan mengirim jawabannya kembali ke room. " +
+                    "Sesi Muse tidak pernah keluar dari WebView.",
                 fontSize = 13.sp, color = Color.Gray,
             )
         }

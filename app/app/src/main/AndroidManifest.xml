@@ -3,8 +3,11 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
+        android:name=".MuseApp"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="Muse Agent Rooms"
@@ -20,6 +23,34 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- One WebView activity per account slot, each in its own process
+             (:accN) so the muse.ai session cookies of the accounts never
+             mix. This is the Muse Holder 1.1.18 model. -->
+        <activity android:name=".AccountActivityAcc0" android:process=":acc0" android:exported="false" />
+        <activity android:name=".AccountActivityAcc1" android:process=":acc1" android:exported="false" />
+        <activity android:name=".AccountActivityAcc2" android:process=":acc2" android:exported="false" />
+        <activity android:name=".AccountActivityAcc3" android:process=":acc3" android:exported="false" />
+        <activity android:name=".AccountActivityAcc4" android:process=":acc4" android:exported="false" />
+        <activity android:name=".AccountActivityAcc5" android:process=":acc5" android:exported="false" />
+        <activity android:name=".AccountActivityAcc6" android:process=":acc6" android:exported="false" />
+        <activity android:name=".AccountActivityAcc7" android:process=":acc7" android:exported="false" />
+        <activity android:name=".AccountActivityAcc8" android:process=":acc8" android:exported="false" />
+        <activity android:name=".AccountActivityAcc9" android:process=":acc9" android:exported="false" />
+
+        <!-- One foreground relay service per account slot, in the same
+             :accN process as its account activity, so the background
+             relay WebView shares that account's isolated session. -->
+        <service android:name=".RelayServiceAcc0" android:process=":acc0" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".RelayServiceAcc1" android:process=":acc1" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".RelayServiceAcc2" android:process=":acc2" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".RelayServiceAcc3" android:process=":acc3" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".RelayServiceAcc4" android:process=":acc4" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".RelayServiceAcc5" android:process=":acc5" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".RelayServiceAcc6" android:process=":acc6" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".RelayServiceAcc7" android:process=":acc7" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".RelayServiceAcc8" android:process=":acc8" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".RelayServiceAcc9" android:process=":acc9" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>

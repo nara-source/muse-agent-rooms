@@ -9,8 +9,17 @@ import org.json.JSONObject
 
 /**
  * Local storage, encrypted at rest (EncryptedSharedPreferences).
- * Holds: relay URL, up to 10 accounts, the active account, and per-room
- * membership tokens. No Muse credentials are ever stored here.
+ *
+ * Holds only: the relay URL, and per-(room, account) membership tokens.
+ * Accounts themselves live in `accounts.json` (AccountStore) so their
+ * `hasSession` flag can be refreshed by the WebView activities; Muse
+ * sessions (cookies) live only inside the per-slot WebView data
+ * directories and are never stored here.
+ *
+ * Memberships are keyed by (roomId, accountId): each account joins a
+ * room once under its own name. Old v2 memberships (tied to identity
+ * accounts, without accountId) are dropped — accounts re-join rooms
+ * fresh in v3.
  */
 class Store(context: Context) {
 
@@ -29,42 +38,16 @@ class Store(context: Context) {
         )
     }
 
+    /** Relay URL; falls back to the live Railway relay when never set. */
     var relayUrl: String
-        get() = prefs.getString(KEY_RELAY_URL, "") ?: ""
+        get() {
+            val raw = prefs.getString(KEY_RELAY_URL, "") ?: ""
+            return raw.ifBlank { DEFAULT_RELAY_URL }
+        }
         set(value) = prefs.edit().putString(KEY_RELAY_URL, value.trim().trimEnd('/')).apply()
 
-    var activeAccountId: String?
-        get() = prefs.getString(KEY_ACTIVE_ACCOUNT, null)
-        set(value) = prefs.edit().putString(KEY_ACTIVE_ACCOUNT, value).apply()
-
-    fun loadAccounts(): List<Account> {
-        val raw = prefs.getString(KEY_ACCOUNTS, "[]") ?: "[]"
-        val out = mutableListOf<Account>()
-        val arr = JSONArray(raw)
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            out += Account(
-                id = o.optString("id"),
-                name = o.optString("name"),
-                color = o.optLong("color", ACCOUNT_COLORS[0]),
-                createdAt = o.optLong("createdAt", 0L),
-            )
-        }
-        return out
-    }
-
-    fun saveAccounts(accounts: List<Account>) {
-        val arr = JSONArray()
-        for (a in accounts) {
-            arr.put(JSONObject().apply {
-                put("id", a.id)
-                put("name", a.name)
-                put("color", a.color)
-                put("createdAt", a.createdAt)
-            })
-        }
-        prefs.edit().putString(KEY_ACCOUNTS, arr.toString()).apply()
-    }
+    /** The raw stored value (blank when the user never set one). */
+    fun relayUrlRaw(): String = prefs.getString(KEY_RELAY_URL, "") ?: ""
 
     fun loadMemberships(): List<Membership> {
         val raw = prefs.getString(KEY_MEMBERSHIPS, "[]") ?: "[]"
@@ -75,6 +58,7 @@ class Store(context: Context) {
             out += Membership(
                 roomId = o.optString("roomId"),
                 roomName = o.optString("roomName"),
+                accountId = o.optString("accountId", ""),
                 agentId = o.optString("agentId"),
                 agentName = o.optString("agentName"),
                 token = o.optString("token"),
@@ -89,6 +73,7 @@ class Store(context: Context) {
             arr.put(JSONObject().apply {
                 put("roomId", m.roomId)
                 put("roomName", m.roomName)
+                put("accountId", m.accountId)
                 put("agentId", m.agentId)
                 put("agentName", m.agentName)
                 put("token", m.token)
@@ -97,19 +82,27 @@ class Store(context: Context) {
         prefs.edit().putString(KEY_MEMBERSHIPS, arr.toString()).apply()
     }
 
-    fun membershipFor(roomId: String): Membership? =
-        loadMemberships().firstOrNull { it.roomId == roomId }
+    fun membershipFor(roomId: String, accountId: String): Membership? =
+        loadMemberships().firstOrNull { it.roomId == roomId && it.accountId == accountId }
 
     fun addMembership(membership: Membership) {
-        val list = loadMemberships().filter { it.roomId != membership.roomId }.toMutableList()
+        val list = loadMemberships()
+            .filter { !(it.roomId == membership.roomId && it.accountId == membership.accountId) }
+            .toMutableList()
         list += membership
         saveMemberships(list)
     }
 
+    fun removeMembershipsForAccount(accountId: String) {
+        saveMemberships(loadMemberships().filter { it.accountId != accountId })
+    }
+
+    fun clearAllMemberships() {
+        saveMemberships(emptyList())
+    }
+
     companion object {
         private const val KEY_RELAY_URL = "relay_url"
-        private const val KEY_ACCOUNTS = "accounts"
-        private const val KEY_ACTIVE_ACCOUNT = "active_account"
         private const val KEY_MEMBERSHIPS = "memberships"
     }
 }
